@@ -2740,6 +2740,8 @@ const FILE_HANDLES = new Map();
 const SAVED_TEXT = new Map();
 /** How long edits must pause before autosave writes them. */
 const AUTOSAVE_MS = 1500;
+/** '0' when Autosave is switched off in the File menu; on by default. */
+const AUTOSAVE_STORE = 'rr.autosave';
 /** Unsaved: differs from the text last opened or saved (the embedded original when neither); a new copy never saved counts. */
 function unsaved(name, drafts) {
   const base = SAVED_TEXT.has(name) ? SAVED_TEXT.get(name) : ORIGINALS[name];
@@ -2752,14 +2754,14 @@ function unsaved(name, drafts) {
 const PUT_URLS = new Map((window.RR_FILES ?? []).filter((f) => f.writable).map((f) => [f.name, f.url]));
 /** Somewhere Save can write `name` without asking where. */
 function canSaveInPlace(name) { return FILE_HANDLES.has(name) || PUT_URLS.has(name); }
-async function putText(url, text, type = 'text/markdown;charset=utf-8') {
-  const res = await fetch(url, { method: 'PUT', body: text, headers: { 'content-type': type } });
+async function putText(url, text, type = 'text/markdown;charset=utf-8', keepalive = false) {
+  const res = await fetch(url, { method: 'PUT', body: text, keepalive, headers: { 'content-type': type } });
   if (!res.ok) throw new Error('HTTP ' + res.status + (res.statusText ? ' ' + res.statusText : ''));
 }
 /** Save over the file `name` was opened from (or last saved to); asks for write permission on the first save. */
-async function saveInPlace(name, text, ask = true) {
+async function saveInPlace(name, text, ask = true, keepalive = false) {
   if (PUT_URLS.has(name) && !FILE_HANDLES.has(name)) {
-    await putText(PUT_URLS.get(name), text);
+    await putText(PUT_URLS.get(name), text, undefined, keepalive);
     SAVED_TEXT.set(name, text);
     return PUT_URLS.get(name).replace(/^https?:\/\/[^/]+\//, '');
   }
@@ -3092,6 +3094,7 @@ const FILE_ICONS = Object.freeze({
   new: 'M8 3v10M3 8h10',
   open: 'M2 4.5h4l1.5 1.5H14v6.5H2z',
   save: 'M3 8.5l3 3 7-7',
+  autosaveOff: 'M8 3a5 5 0 1 0 0 10a5 5 0 1 0 0-10z',
   download: 'M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10',
   link: 'M6.5 9.5l3-3M7 4.5l1-1a2.5 2.5 0 0 1 3.5 3.5l-1 1M9 11.5l-1 1A2.5 2.5 0 0 1 4.5 9l1-1',
   card: 'M2.5 3.5h11v9h-11zM5 6.5h4M5 9.5h6',
@@ -3110,6 +3113,10 @@ function buildFileMenu(st, setState) {
   if (canSaveInPlace(name)) {
     items.push(item('save', 'Save ' + name, () => saveInPlace(name, text).then((saved) => flash('Saved ' + saved), (e) => flash('Save failed: ' + e.message)),
       { disabled: !unsaved(name, st.drafts), title: unsaved(name, st.drafts) ? 'Write ' + name + ' back where it came from' : name + ' has no unsaved changes' }));
+    items.push(item(st.autosave ? 'save' : 'autosaveOff', 'Autosave: ' + (st.autosave ? 'on' : 'off'), () => {
+      storeSetting(AUTOSAVE_STORE, st.autosave ? '0' : ''); // blocked storage: remembered this session only
+      setState({ autosave: !st.autosave, dataFlash: 'Autosave ' + (st.autosave ? 'off' : 'on') });
+    }, { title: st.autosave ? 'On: writes each change back ' + AUTOSAVE_MS / 1000 + ' s after you stop editing' : 'Off: use Save to write changes back' }));
   }
   items.push(
     item('download', 'Download ' + name, () => saveFile(name, text).then(
@@ -4497,6 +4504,7 @@ function initialState() {
     cellFilter: null, kindFilter: null, showMovement: true,
     categories: [], query: '', search: null, filtersOpen: false, minStars: 0,
     ...FILE_LOOK, themeOpen: false,
+    autosave: loadSetting(AUTOSAVE_STORE) !== '0',
     settingsOpen: false, jevKey: loadSetting(JEV_KEY_STORE), orKey: loadSetting(OR_KEY_STORE), orModel: loadSetting(OR_MODEL_STORE) || OR_DEFAULT_MODEL, orDraft: '', orNote: '', orModels: [], ai: null, jevDraft: '', jevNote: '', suggest: null, autoLink: null, autoThreshold: 75, autoPicks: {},
     ...src, cmpLayout: 'summary', cmpShow: 'all', cmpQuery: '',
     cmpImpact: [], cmpLik: [], cmpSuggestOn: true, cmpDismissed: [],
@@ -4541,20 +4549,25 @@ class Component extends DCLogic {
 
   setState(patch, done) {
     const p = typeof patch === 'function' ? patch(this.state) : patch;
-    if (p.drafts !== undefined) this.autosaveSoon();
+    if (p.drafts !== undefined || p.autosave === true) this.autosaveSoon();
     if (p.__skipHistory) { delete p.__skipHistory; super.setState(p, done); return; }
     super.setState(withHistory(this.state, p, Date.now()), done);
   }
   /** Debounced: once edits pause, save every file that has somewhere to save to and unsaved changes. */
   autosaveSoon() {
     clearTimeout(this.autosaveTimer);
-    this.autosaveTimer = setTimeout(() => {
-      const drafts = this.state.drafts;
-      Array.from(FILE_HANDLES.keys()).filter((n) => Object.prototype.hasOwnProperty.call(drafts, n) && unsaved(n, drafts)).forEach((n) => saveInPlace(n, drafts[n], false).then(
-        (saved) => { if (saved !== null) this.setState({ dataFlash: 'Autosaved ' + n }); },
-        (e) => this.setState({ dataFlash: 'Autosave failed: ' + e.message }),
-      ));
-    }, AUTOSAVE_MS);
+    this.autosaveTimer = setTimeout(() => this.autosaveNow(false), AUTOSAVE_MS);
+  }
+  /** keepalive: the tab is closing, so let the PUT outlive the page (a file handle write can't, and is skipped). */
+  autosaveNow(keepalive) {
+    clearTimeout(this.autosaveTimer);
+    this.autosaveTimer = null;
+    if (!this.state.autosave) return;
+    const drafts = this.state.drafts;
+    Object.keys(drafts).filter((n) => canSaveInPlace(n) && unsaved(n, drafts)).forEach((n) => saveInPlace(n, drafts[n], false, keepalive).then(
+      (saved) => { if (saved !== null && !keepalive) this.setState({ dataFlash: 'Autosaved ' + n }); },
+      (e) => { if (!keepalive) this.setState({ dataFlash: 'Autosave failed: ' + e.message }); },
+    ));
   }
   undo() { this.setState(historyStep(this.state, 'undo')); }
   redo() { this.setState(historyStep(this.state, 'redo')); }
@@ -4576,9 +4589,11 @@ class Component extends DCLogic {
       this[dir]();
     };
     document.addEventListener('keydown', this.onKey);
+    this.onPageHide = () => { if (this.autosaveTimer) this.autosaveNow(true); }; // closing the tab inside the debounce still writes
+    window.addEventListener('pagehide', this.onPageHide);
     loadRecent().then((recent) => this.setState({ recent }));
   }
-  componentWillUnmount() { document.removeEventListener('keydown', this.onKey); }
+  componentWillUnmount() { document.removeEventListener('keydown', this.onKey); window.removeEventListener('pagehide', this.onPageHide); }
 
   /** Adds opened files to the drafts once they have all been read; the last one becomes B and the file in the editor. */
   addFiles(pending, done = {}) {
