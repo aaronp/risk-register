@@ -80,7 +80,7 @@ button:disabled{opacity:.35;cursor:default}
 </div>
 <div style="position: relative; display: flex; align-items: center; gap: 10px">
 <span role="status" style="font-size: 12px; color: var(--ink2); max-width: 260px">{{fileFlash}}</span>
-<button class="rr-hover" onClick="{{toggleFileMenu}}" aria-expanded="{{fileMenuExpanded}}" aria-haspopup="menu" aria-controls="rr-file-menu" style="display: flex; align-items: center; gap: 6px; height: 40px; padding: 0 12px; border: 1px solid var(--control); border-radius: 8px; background: var(--card); cursor: pointer; font-size: 13px; font-weight: 600"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h4l1.5 1.5H14v6.5H2z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"></path></svg>File<svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6 L8 10 L12 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg></button>
+<button class="rr-hover" onClick="{{toggleFileMenu}}" aria-expanded="{{fileMenuExpanded}}" aria-haspopup="menu" aria-controls="rr-file-menu" style="display: flex; align-items: center; gap: 6px; height: 40px; padding: 0 12px; border: 1px solid var(--control); border-radius: 8px; background: var(--card); cursor: pointer; font-size: 13px; font-weight: 600"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h4l1.5 1.5H14v6.5H2z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"></path></svg>File<span role="status" style="font-size: 11px; font-weight: 500; color: {{saveStatusFg}}">{{saveStatus}}</span><svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6 L8 10 L12 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg></button>
 <sc-if value="{{fileMenuOpen}}" hint-placeholder-val="{{ false }}">
 <div id="rr-file-menu" role="menu" aria-label="File" style="position: absolute; right: 0; top: calc(100% + 8px); z-index: 30; min-width: 230px; box-sizing: border-box; background: var(--card); color: var(--ink); border: 1px solid var(--rule); border-radius: 10px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.22); padding: 6px; display: flex; flex-direction: column; animation: rr-drop 160ms ease-out">
 <sc-for list="{{fileItems}}" as="fi" hint-placeholder-count="6">
@@ -3099,6 +3099,13 @@ const FILE_ICONS = Object.freeze({
   link: 'M6.5 9.5l3-3M7 4.5l1-1a2.5 2.5 0 0 1 3.5 3.5l-1 1M9 11.5l-1 1A2.5 2.5 0 0 1 4.5 9l1-1',
   card: 'M2.5 3.5h11v9h-11zM5 6.5h4M5 9.5h6',
 });
+/** Beside File, like adr's: Saved / Saving… / Unsaved / Not saved; blank when `name` has nowhere to be written back. */
+function saveStatus(st, name) {
+  const [label, fg] = !canSaveInPlace(name) ? ['', ''] : !unsaved(name, st.drafts) ? ['Saved', 'var(--ink3)']
+    : st.saveIssue === 'error' ? ['Not saved', 'var(--bad-fg)']
+    : st.autosave && st.saveIssue !== 'unsaved' ? ['Saving…', 'var(--ink3)'] : ['Unsaved', 'var(--bad-fg)'];
+  return { saveStatus: label, saveStatusFg: fg };
+}
 /** The header's File menu: New, Open, Save (when the file can be written back), Download, Copy link and Design card, on the file on view. */
 function buildFileMenu(st, setState) {
   const name = st.side === 'back' ? st.dataFile : st.cmpB;
@@ -3111,7 +3118,7 @@ function buildFileMenu(st, setState) {
     item('open', 'Open…', () => setState({ side: 'back', openOpen: true, openError: '', copyOpen: false })),
   ];
   if (canSaveInPlace(name)) {
-    items.push(item('save', 'Save ' + name, () => saveInPlace(name, text).then((saved) => flash('Saved ' + saved), (e) => flash('Save failed: ' + e.message)),
+    items.push(item('save', 'Save ' + name, () => saveInPlace(name, text).then((saved) => setState({ dataFlash: 'Saved ' + saved, saveIssue: '' }), (e) => flash('Save failed: ' + e.message)),
       { disabled: !unsaved(name, st.drafts), title: unsaved(name, st.drafts) ? 'Write ' + name + ' back where it came from' : name + ' has no unsaved changes' }));
     items.push(item(st.autosave ? 'save' : 'autosaveOff', 'Autosave: ' + (st.autosave ? 'on' : 'off'), () => {
       storeSetting(AUTOSAVE_STORE, st.autosave ? '0' : ''); // blocked storage: remembered this session only
@@ -3133,6 +3140,7 @@ function buildFileMenu(st, setState) {
     fileMenuOpen: st.fileMenuOpen, fileMenuExpanded: String(st.fileMenuOpen), fileItems: items,
     toggleFileMenu: () => setState({ fileMenuOpen: !st.fileMenuOpen, themeOpen: false, settingsOpen: false }),
     fileFlash: st.side === 'back' ? '' : st.dataFlash,
+    ...saveStatus(st, name),
   };
 }
 
@@ -4504,7 +4512,7 @@ function initialState() {
     cellFilter: null, kindFilter: null, showMovement: true,
     categories: [], query: '', search: null, filtersOpen: false, minStars: 0,
     ...FILE_LOOK, themeOpen: false,
-    autosave: loadSetting(AUTOSAVE_STORE) !== '0',
+    autosave: loadSetting(AUTOSAVE_STORE) !== '0', saveIssue: '',
     settingsOpen: false, jevKey: loadSetting(JEV_KEY_STORE), orKey: loadSetting(OR_KEY_STORE), orModel: loadSetting(OR_MODEL_STORE) || OR_DEFAULT_MODEL, orDraft: '', orNote: '', orModels: [], ai: null, jevDraft: '', jevNote: '', suggest: null, autoLink: null, autoThreshold: 75, autoPicks: {},
     ...src, cmpLayout: 'summary', cmpShow: 'all', cmpQuery: '',
     cmpImpact: [], cmpLik: [], cmpSuggestOn: true, cmpDismissed: [],
@@ -4565,8 +4573,8 @@ class Component extends DCLogic {
     if (!this.state.autosave) return;
     const drafts = this.state.drafts;
     Object.keys(drafts).filter((n) => canSaveInPlace(n) && unsaved(n, drafts)).forEach((n) => saveInPlace(n, drafts[n], false, keepalive).then(
-      (saved) => { if (saved !== null && !keepalive) this.setState({ dataFlash: 'Autosaved ' + n }); },
-      (e) => { if (!keepalive) this.setState({ dataFlash: 'Autosave failed: ' + e.message }); },
+      (saved) => { if (!keepalive) this.setState(saved === null ? { saveIssue: 'unsaved' } : { dataFlash: 'Autosaved ' + n, saveIssue: '' }); }, // null: no write permission yet
+      (e) => { if (!keepalive) this.setState({ dataFlash: 'Autosave failed: ' + e.message, saveIssue: 'error' }); },
     ));
   }
   undo() { this.setState(historyStep(this.state, 'undo')); }

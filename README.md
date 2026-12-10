@@ -112,7 +112,8 @@ can be written back: a file opened from disk in Chromium, or one served by `make
 Download, Copy link and Design card….
 **Autosave** (in the File menu beside Save; on by default) writes each change back 1.5 s after
 the last edit, and when the tab closes (served files only). Opening a file never rewrites it; a file
-opened from disk is autosaved once a Save has granted write permission.
+opened from disk is autosaved once a Save has granted write permission. Beside File, a status shows
+Saved, Saving…, Unsaved (autosave off, or no write permission yet) or Not saved (the last write failed).
 
 ## Viewing locally
 
